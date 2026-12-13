@@ -342,7 +342,6 @@ function MemoryPage({u,onClose}){
  <textarea rows="9" maxlength="1000" value=${v} onInput=${e=>{setV(e.target.value);setSaved(false)}} placeholder=${L('For example: I grow maize on 2 acres and keep 10 goats.','Mfano: Nalima mahindi ekari 2 na nafuga mbuzi 10.')} style="width:100%;min-height:200px;padding:13px 14px;border:1.5px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);font:inherit;line-height:1.5;resize:vertical"></textarea>
  <small class="lbl" style="display:block;margin-top:6px">${v.length}/1000 · ${L('Do not save passwords, phone numbers or private details.','Usihifadhi nywila, namba za simu au taarifa za siri.')}</small>
  <button class="btn o" style="width:100%;margin-top:14px" onClick=${clear}><${Ic} n="trash" s=${16}/> ${L('Delete memory','Futa kumbukumbu')}</button><//>`}
-}
 function More({u,reload,setLang,out}){const[page,setPage]=useState(null);
  const Row=({i,t,s,on})=>html`<button class="row" style="width:100%;background:none;border:0;border-bottom:1px solid var(--line);cursor:pointer;text-align:left" onClick=${on}><div class="ic"><${Ic} n=${i}/></div><div class="m"><b>${t}</b>${s&&html`<small>${s}</small>`}</div><${Ic} n="chev" s=${18}/></button>`;
  return html`<div class="scr"><h2 class="ttl" style="margin:8px 0 14px">${L('More','Zaidi')}</h2>
