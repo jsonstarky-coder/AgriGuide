@@ -76,9 +76,10 @@ details summary{cursor:pointer;font-weight:600;list-style:none;display:flex;just
 .ptable-wrap{width:100%;overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--card)}.ptable{width:100%;border-collapse:collapse;min-width:470px;font-size:13px}.ptable th,.ptable td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:middle}.ptable th{font-size:11px;color:var(--mut);font-weight:700;background:var(--soft)}.ptable tr:last-child td{border-bottom:0}.ptask{display:flex;align-items:center;gap:9px;font-weight:650}.pt-actions{display:flex;gap:1px}.pview{justify-content:flex-end;margin:12px 0 8px}.pview .lbl{margin-right:auto}.pview-toggle{display:flex;gap:6px}.loc-card{padding:16px}.loc-heading{display:flex;align-items:center;gap:11px}.loc-symbol{width:42px;height:42px;border-radius:13px;background:var(--soft);color:var(--pri);display:grid;place-items:center;flex:none}.loc-details{margin:12px 0 0 53px}.loc-actions{margin-top:13px;flex-wrap:wrap}.mem-card textarea{width:100%;margin:14px 0 8px;resize:vertical;min-height:76px}.mem-card .lbl{line-height:1.45;display:block}@media(max-width:390px){.loc-details{margin-left:0}.loc-heading .chip{font-size:10px}.loc-actions .btn{flex:1}}
 .voice-mode{display:flex;align-items:center;gap:9px;padding:8px 12px;margin:0 8px 8px;border:1px solid var(--line);border-radius:13px;background:var(--soft);font-size:12px;font-weight:650;color:var(--pri)}.voice-mode span:nth-child(2){flex:1}.voice-pulse{width:9px;height:9px;border-radius:50%;background:#1f9b5c;box-shadow:0 0 0 4px rgba(31,155,92,.14);animation:voicepulse 1.3s ease-in-out infinite}@keyframes voicepulse{50%{box-shadow:0 0 0 8px rgba(31,155,92,0);opacity:.7}}
 </style></head><body><div id="root"></div>
-<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<script src="/vendor/react.production.min.js"></script>
+<script src="/vendor/react-dom.production.min.js"></script>
+<script src="/vendor/htm.umd.js"></script>
+
 <script>
 const {useState,useEffect,useRef}=React;
 const h=(t,p,...c)=>{if(p){p={...p};if(typeof p.style=='string')p.style=Object.fromEntries(p.style.split(';').filter(x=>x.trim()).map(x=>{const i=x.indexOf(':');return[x.slice(0,i).trim().replace(/-([a-z])/g,(_,y)=>y.toUpperCase()),x.slice(i+1).trim()]}));if(p.class!=null){p.className=p.class;delete p.class}}return React.createElement(t,p,...c)};

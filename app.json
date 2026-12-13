@@ -1,3 +1,12 @@
 {
-  "expo": {}
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "9e66d227-3b9c-456e-bca4-9263425196f9"
+      }
+    },
+    "android": {
+      "package": "com.agruguide.agriguide"
+    }
+  }
 }
