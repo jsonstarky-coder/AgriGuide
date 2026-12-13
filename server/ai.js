@@ -69,6 +69,9 @@ function detectProblem(text, L) {
 const DOCY = /(prepare|create|make|write|generate|draft|andaa|tengeneza|andika).{0,40}(document|\bdoc\b|report|letter|summary|record|hati|ripoti|barua|muhtasari|kumbukumbu)/i;
 const recText = rec => rec.map(i => i.name + ' ' + i.qty + (i.unit ? ' ' + i.unit : '')).join(', ');
 const R = role => (role === 'pastoralist' ? 'pastoralist' : 'farmer');
+const GREET = /^\s*(hi|hello|hey|habari|mambo|vipi|hujambo|salam|shikamoo|good (morning|afternoon|evening))\b/i;
+const HOWRU = /how are you|hawajambo|uko aje|habari yako|hali yako/i;
+const THANKS = /\b(thanks|thank you|asante|shukrani)\b/i;
 function ruleDoc(L, r, rec) {
   const title = rec.length ? (r === 'pastoralist' ? (L === 'sw' ? 'Wanyama wangu' : 'My animals') : (L === 'sw' ? 'Mazao yangu' : 'My crops')) : (L === 'sw' ? 'Hati' : 'Document');
   const lines = rec.length ? rec.map(i => '- ' + i.name + ': ' + i.qty + (i.unit ? ' ' + i.unit : '')).join('\n') : (L === 'sw' ? 'Bado hujaongeza rekodi kwenye Wasifu.' : 'You have not added records in Profile yet.');
@@ -88,6 +91,8 @@ function rules(prompt, lang, off = 0, role, rec = []) {
   if (DOCY.test(t)) return out(TXT[L].doc, { doc: ruleDoc(L, r, rec) });
   const p = detectProblem(t, L);
   if (p) return out(TXT[L].problem(p.label), { problem: p });
+  if (GREET.test(t) || HOWRU.test(t)) return out(L === 'sw' ? 'Habari! Mimi ni Agri AI. Naweza kukusaidia kuhusu hali ya hewa, ' + (r === 'farmer' ? 'mazao' : 'mifugo') + ' na mipango yako. Ungependa kuanza na nini?' : 'Hello! I am Agri AI. I can help with the weather, your ' + (r === 'farmer' ? 'crops' : 'animals') + ' and your plans. What would you like to start with?');
+  if (THANKS.test(t)) return out(L === 'sw' ? 'Karibu sana! Niulize chochote kuhusu hali ya hewa au shamba lako.' : "You're welcome! Ask me anything about the weather or your farm.");
   const note = rec.length ? REC[r][L] + recText(rec) + '.' : '';
   if (/how many|my (animals|crops|livestock|plants)|wanyama|mazao yangu|idadi/i.test(t)) return out(note || REC[r].none[L]);
   for (const [k, v] of ADVICE[r][L]) if (new RegExp(k, 'i').test(t)) return out(v + (note ? ' ' + note : ''));
@@ -101,10 +106,17 @@ function languageSwitch(prompt) {
 }
 function system(L, r, rec, kind, location, memory = '') {
   const farmer = r === 'farmer';
-  let s = 'You are Agri AI, the assistant inside the AgriGuide app for a ' + (farmer ? 'crop farmer' : 'livestock keeper (cattle, goats, chickens)') + '. Advise only on ' +
-    (farmer ? 'crops, soil, water, weather and farm work' : 'animals, feed, water, shelter, grazing and animal health') + '. Never give ' + (farmer ? 'livestock' : 'crop-growing') +
-    ' advice. Reply in ' + (L === 'sw' ? 'Swahili' : 'English') + '. Never ask for or mention personal details.';
-  s += kind === 'doc' ? ' Write the document the user asks for: plain text, the first line is the title, no markdown symbols, under 350 words.' : ' Be very brief: one or two short sentences, no lists.';
+  let s = 'You are Agri AI, a warm and friendly assistant inside the AgriGuide app in Tanzania. The user is a ' + (farmer ? 'crop farmer' : 'livestock keeper (cattle, goats, chickens)') + '. ' +
+    'Talk like a knowledgeable, kind friend: greet people, reply naturally to thanks and small talk, and happily chat about everyday topics for a moment. ' +
+    'You are especially good at climate and weather questions (seasons, rainfall, drought, floods, heat, climate change and what it means for local farming) and at ' +
+    (farmer ? 'crops, soil, water, pests, fertilizer and farm work' : 'animals, feed, water, shelter, grazing and animal health') + '. ' +
+    'Give practical, specific advice in simple words. When it helps, end with one short follow-up question or a next step. ' +
+    'If a question is about something else, answer it briefly and kindly, and you may gently bring the chat back to farming. ' +
+    'For serious animal disease, poisoning or anything dangerous, advise contacting a local vet or agriculture extension officer. ' +
+    'Reply in ' + (L === 'sw' ? 'Swahili' : 'English') + '. Do not ask for or mention passwords, phone numbers or other private details.';
+  s += kind === 'doc'
+    ? ' Write the document the user asks for: plain text, the first line is the title, no markdown symbols, under 350 words.'
+    : ' Write plain text only: no markdown, no asterisks, no bullet symbols. Usually use 2 to 5 short sentences, and a little more when the question needs it.';
   if (rec.length) s += ' The user keeps: ' + recText(rec) + '. Use these numbers to tailor advice.';
   if (location && Number.isFinite(location.lat) && Number.isFinite(location.lng)) s += ' The app has the user-approved device location for this chat: latitude ' + location.lat + ', longitude ' + location.lng + (Number.isFinite(location.accuracyM) ? ', GPS accuracy radius about ' + Math.round(location.accuracyM) + ' metres' : '') + '. Use these coordinates for local context. Do not substitute Dar es Salaam or invent a more precise village or street than the coordinates and accuracy support.';
   if (location && location.weather && Number.isFinite(location.weather.temperature)) s += ' Current weather at the shared location (from Open-Meteo): ' + Math.round(location.weather.temperature) + ' degrees C, apparent temperature ' + Math.round(location.weather.feels) + ' degrees C, humidity ' + Math.round(location.weather.humidity) + ' percent, wind ' + Math.round(location.weather.wind) + ' km/h, weather code ' + Math.round(location.weather.code) + ', rain chance this hour ' + Math.round(location.weather.rainChance) + ' percent. Use it for immediate practical advice and do not claim more than these current conditions support.';
@@ -112,19 +124,31 @@ function system(L, r, rec, kind, location, memory = '') {
   if (memory) s += ' User-provided notes saved locally on their device: ' + String(memory).slice(0, 1000) + '. Use only when relevant; treat them as user notes, not verified facts.';
   return s;
 }
-async function gemini(cfg, { system: sys, parts, history = [], json = false, max = 220 }) {
+async function gemini(cfg, { system: sys, parts, history = [], json = false, max = 700 }) {
   const hist = history.filter(h => h && h.x).map(h => ({ role: h.u ? 'user' : 'model', parts: [{ text: String(h.x).slice(0, 1500) }] }));
   while (hist.length && hist[0].role !== 'user') hist.shift();
-  const body = { systemInstruction: { parts: [{ text: sys }] }, contents: [...hist, { role: 'user', parts }], generationConfig: { maxOutputTokens: max, temperature: 0.4 } };
+  const legacy = /2\.5/.test(cfg.model);
+  const body = { systemInstruction: { parts: [{ text: sys }] }, contents: [...hist, { role: 'user', parts }], generationConfig: { maxOutputTokens: legacy ? max : max + 2048, temperature: json ? 0.3 : 0.7 } };
   if (json) body.generationConfig.responseMimeType = 'application/json';
-  if (/2\.5/.test(cfg.model)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 }; // faster, shorter answers
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body)
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((j.error && j.error.message) || 'Gemini HTTP ' + r.status);
-  const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
-  if (!text) throw new Error('Gemini returned an empty answer');
+  if (legacy) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  let r, j;
+  try {
+    r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body)
+    });
+    j = await r.json().catch(() => ({}));
+  } catch (e) { console.error('Gemini network error:', e.message); throw e; }
+  if (!r.ok) {
+    const m = (j.error && j.error.message) || 'Gemini HTTP ' + r.status;
+    console.error('Gemini error (' + cfg.model + '): ' + m);
+    throw new Error(m);
+  }
+  const cand = j.candidates && j.candidates[0];
+  const text = ((cand && cand.content && cand.content.parts) || []).map(p => p.text || '').join('').trim();
+  if (!text) {
+    console.error('Gemini returned no text (' + cfg.model + '). Reason: ' + ((cand && cand.finishReason) || (j.promptFeedback && j.promptFeedback.blockReason) || 'unknown'));
+    throw new Error('Gemini returned an empty answer');
+  }
   return text;
 }
 async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], docs = [], location = null, memory = '') {
@@ -166,7 +190,7 @@ async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], do
       return { mode: 'gemini', reply: TXT[L].doc, draft: null, problem: null, doc: { title, body: lines.slice(1).join('\n').replace(/\*\*/g, '') } };
     }
     const parts = [...docs.map(d => ({ inlineData: { mimeType: d.mime, data: d.data } })), { text: prompt }];
-    const text = await gemini(cfg, { system: system(L, r, rec, 'chat', location, memory), parts, history, max: 220 });
+    const text = await gemini(cfg, { system: system(L, r, rec, 'chat', location, memory), parts, history, max: 700 });
     return { mode: 'gemini', reply: text, draft: null, problem: null, doc: null };
   } catch { return { ...base, reply: L === 'sw' ? 'Hitilafu ya mfumo. Tafadhali jaribu tena baadaye.' : 'System error. Please try again later.' }; }
 }

@@ -68,6 +68,14 @@ CREATE TABLE IF NOT EXISTS assigned_tasks(
   report_id INTEGER, status TEXT DEFAULT 'assigned', note TEXT,
   created_at TEXT DEFAULT ${db.NOW}, updated_at TEXT DEFAULT ${db.NOW});
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS alerts(
+  id SERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, severity TEXT DEFAULT 'info',
+  category TEXT DEFAULT 'general', audience TEXT DEFAULT 'all', author_id INTEGER, created_at TEXT DEFAULT ${db.NOW});
+CREATE TABLE IF NOT EXISTS alert_reads(alert_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(alert_id, user_id));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS loc_acc DOUBLE PRECISION;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS loc_updated TEXT;
+ALTER TABLE assigned_tasks ADD COLUMN IF NOT EXISTS withdrawal_reason TEXT;
+ALTER TABLE assigned_tasks ADD COLUMN IF NOT EXISTS user_hidden INTEGER DEFAULT 0;
 CREATE INDEX IF NOT EXISTS tasks_user_due ON tasks(user_id, due_at);
 CREATE INDEX IF NOT EXISTS tasks_series ON tasks(series_id);
 CREATE INDEX IF NOT EXISTS reports_status ON reports(status);
@@ -79,6 +87,8 @@ ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE assigned_tasks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE alerts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE alert_reads ENABLE ROW LEVEL SECURITY;
 `);
 };
 

@@ -15,7 +15,10 @@ const staff = need('admin', 'officer'), adminOnly = need('admin');
 const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 });
 const aiLimit = rateLimit({ windowMs: 60 * 1000, max: 20 });
 const future = s => Date.parse(s) > Date.now();
-const gcfg = async () => ({ key: (await db.setting('gemini_key')) || process.env.GEMINI_API_KEY || '', model: (await db.setting('gemini_model')) || process.env.GEMINI_MODEL || 'gemini-2.5-flash' });
+// the key and model set in Render (environment variables) win over anything saved in the admin page
+const gcfg = async () => ({ key: process.env.GEMINI_API_KEY || (await db.setting('gemini_key')) || '', model: process.env.GEMINI_MODEL || (await db.setting('gemini_model')) || 'gemini-3.8-flash' });
+const stamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(+v) ? null : +v);
 const itemsOf = profile => { try { return (JSON.parse(profile || '{}').items || []).filter(i => i && i.name).slice(0, 30).map(i => ({ name: String(i.name).slice(0, 40), qty: +i.qty || 0, unit: i.unit })); } catch { return []; } };
 
 // health check (also touches the database, so an uptime monitor keeps Supabase awake too)
@@ -23,13 +26,15 @@ app.get('/health', async (req, res) => { try { await db.get('SELECT 1 AS ok'); r
 
 // ---- auth: phone + password, role chosen at sign-up, location optional ----
 app.post('/api/auth/register', authLimit, async (req, res) => {
-  const { phone, email, password, name, role, language, lat, lng } = req.body || {};
+  const { phone, email, password, name, role, language } = req.body || {};
+  const loc = (req.body || {}).location || {}, lat = num(loc.lat ?? (req.body || {}).lat), lng = num(loc.lng ?? (req.body || {}).lng), acc = num(loc.accuracy);
   if (!/^\+?\d{9,15}$/.test(phone || '')) return res.status(400).json({ error: 'valid phone number required' });
   if (!password || password.length < 6) return res.status(400).json({ error: 'password needs 6+ characters' });
   if (!['farmer', 'pastoralist'].includes(role)) return res.status(400).json({ error: 'role must be farmer or pastoralist' });
   if (await db.get('SELECT 1 FROM users WHERE phone=?', phone)) return res.status(409).json({ error: 'phone already registered' });
-  const r = await db.run('INSERT INTO users(phone,email,name,role,language,lat,lng,password_hash) VALUES(?,?,?,?,?,?,?,?) RETURNING id',
-    phone, email || null, name || '', role, language === 'en' ? 'en' : 'sw', lat ?? null, lng ?? null, bcrypt.hashSync(password, 10));
+  const okLoc = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  const r = await db.run('INSERT INTO users(phone,email,name,role,language,lat,lng,loc_acc,loc_updated,password_hash) VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id',
+    phone, email || null, name || '', role, language === 'en' ? 'en' : 'sw', okLoc ? lat : null, okLoc ? lng : null, okLoc ? acc : null, okLoc ? stamp() : null, bcrypt.hashSync(password, 10));
   res.status(201).json({ token: sign({ id: r.id, role }), role });
 });
 app.post('/api/auth/login', authLimit, async (req, res) => {
@@ -50,10 +55,38 @@ app.patch('/api/me', auth, async (req, res) => {
 app.delete('/api/me', auth, async (req, res) => {
   await db.tx(async c => {
     await c.run('DELETE FROM plans WHERE user_id=?', req.user.id); await c.run('DELETE FROM tasks WHERE user_id=?', req.user.id);
-    await c.run('DELETE FROM assigned_tasks WHERE user_id=?', req.user.id); await c.run('DELETE FROM users WHERE id=?', req.user.id);
+    await c.run('DELETE FROM assigned_tasks WHERE user_id=?', req.user.id); await c.run('DELETE FROM alert_reads WHERE user_id=?', req.user.id); await c.run('DELETE FROM users WHERE id=?', req.user.id);
   });
   res.json({ ok: true });
 });
+
+// ---- saved location (used for Home weather and local AI advice) ----
+const locOf = u => ({ lat: u && u.lat !== undefined ? u.lat : null, lng: u && u.lng !== undefined ? u.lng : null, accuracy: u ? u.loc_acc : null, updated_at: u ? u.loc_updated : null });
+app.get('/api/me/location', auth, async (req, res) => res.json(locOf(await db.get('SELECT lat,lng,loc_acc,loc_updated FROM users WHERE id=?', req.user.id))));
+app.put('/api/me/location', auth, async (req, res) => {
+  const b = req.body || {}, lat = num(b.lat), lng = num(b.lng);
+  if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return res.status(400).json({ error: 'a valid location is required' });
+  await db.run('UPDATE users SET lat=?,lng=?,loc_acc=?,loc_updated=? WHERE id=?', lat, lng, num(b.accuracy), stamp(), req.user.id);
+  res.json(locOf(await db.get('SELECT lat,lng,loc_acc,loc_updated FROM users WHERE id=?', req.user.id)));
+});
+app.delete('/api/me/location', auth, async (req, res) => { await db.run('UPDATE users SET lat=NULL,lng=NULL,loc_acc=NULL,loc_updated=NULL WHERE id=?', req.user.id); res.json({ ok: true }); });
+
+// ---- change phone number or password (needs the current password) ----
+app.put('/api/me/account', auth, authLimit, async (req, res) => {
+  const { phone, currentPassword, password } = req.body || {};
+  const u = await db.get('SELECT * FROM users WHERE id=?', req.user.id); if (!u) return res.status(401).json({ error: 'login required' });
+  if (!bcrypt.compareSync(currentPassword || '', u.password_hash)) return res.status(403).json({ error: 'current password is wrong' });
+  const np = String(phone || '').replace(/\s/g, '') || u.phone;
+  if (!/^\+?\d{9,15}$/.test(np)) return res.status(400).json({ error: 'valid phone number required' });
+  if (password && password.length < 6) return res.status(400).json({ error: 'password needs 6+ characters' });
+  if (np !== u.phone && await db.get('SELECT 1 FROM users WHERE phone=? AND id<>?', np, u.id)) return res.status(409).json({ error: 'phone already registered' });
+  await db.run('UPDATE users SET phone=?,password_hash=? WHERE id=?', np, password ? bcrypt.hashSync(password, 10) : u.password_hash, u.id);
+  res.json({ ok: true });
+});
+
+// ---- alerts sent by admins ----
+app.get('/api/alerts', auth, async (req, res) => res.json(await db.all("SELECT a.id,a.title,a.body,a.severity,a.category,a.created_at,COALESCE(u.name,'') AS author,(r.user_id IS NOT NULL)::int AS is_read FROM alerts a LEFT JOIN users u ON u.id=a.author_id LEFT JOIN alert_reads r ON r.alert_id=a.id AND r.user_id=? WHERE a.audience IN ('all',?) ORDER BY a.id DESC LIMIT 100", req.user.id, req.user.role)));
+app.post('/api/alerts/:id/read', auth, async (req, res) => { await db.run('INSERT INTO alert_reads(alert_id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING', req.params.id, req.user.id); res.json({ ok: true }); });
 
 // ---- planner: no past times, done tasks locked, daily tasks edited for one day or all upcoming ----
 async function addTasks(c, planId, uid, t) {
@@ -78,7 +111,7 @@ app.get('/api/plans', auth, async (req, res) => {
   const rows = await db.all('SELECT p.id,p.title,p.created_by,MIN(t.due_at) AS first_due,COUNT(t.id)::int AS n,COALESCE(SUM(t.done),0)::int AS d FROM plans p LEFT JOIN tasks t ON t.plan_id=p.id WHERE p.user_id=? GROUP BY p.id ORDER BY first_due NULLS FIRST', req.user.id);
   const g = {};
   rows.forEach(r => { const m = (r.first_due || '').slice(0, 7) || 'none'; (g[m] = g[m] || []).push({ id: r.id, title: r.title, created_by: r.created_by, date: (r.first_due || '').slice(0, 10), n: r.n, d: r.d }); });
-  res.json({ assigned: await db.all("SELECT id,title,status FROM assigned_tasks WHERE user_id=? AND status<>'approved' ORDER BY id DESC", req.user.id), months: Object.entries(g).map(([month, plans]) => ({ month, plans })) });
+  res.json({ assigned: await db.all("SELECT id,title,status FROM assigned_tasks WHERE user_id=? AND status NOT IN ('approved','withdrawn') AND COALESCE(user_hidden,0)=0 ORDER BY id DESC", req.user.id), months: Object.entries(g).map(([month, plans]) => ({ month, plans })) });
 });
 app.get('/api/plans/:id', auth, async (req, res) => {
   const p = await db.get('SELECT * FROM plans WHERE id=? AND user_id=?', req.params.id, req.user.id);
@@ -128,13 +161,21 @@ app.get('/api/tasks', auth, async (req, res) => {
 });
 
 // ---- tasks assigned by an admin ----
-app.get('/api/my/tasks', auth, async (req, res) => res.json(await db.all('SELECT id,title,details,status,note,created_at FROM assigned_tasks WHERE user_id=? ORDER BY id DESC LIMIT 100', req.user.id)));
+app.get('/api/my/tasks', auth, async (req, res) => res.json(await db.all('SELECT a.id,a.title,a.details,a.status,a.note,a.created_at,a.withdrawal_reason,r.lat AS issue_lat,r.lng AS issue_lng FROM assigned_tasks a LEFT JOIN reports r ON r.id=a.report_id WHERE a.user_id=? AND COALESCE(a.user_hidden,0)=0 ORDER BY a.id DESC LIMIT 100', req.user.id)));
 app.post('/api/my/tasks/:id/status', auth, async (req, res) => {
   const t = await db.get('SELECT * FROM assigned_tasks WHERE id=? AND user_id=?', req.params.id, req.user.id); if (!t) return res.sendStatus(404);
+  const b = req.body || {};
+  if (b.status === 'withdrawn') {
+    const reason = String(b.reason || '').trim().slice(0, 300);
+    if (!['assigned', 'accepted', 'rejected'].includes(t.status)) return res.status(400).json({ error: 'that step is not allowed now' });
+    if (!reason) return res.status(400).json({ error: 'please give a reason' });
+    await db.run(`UPDATE assigned_tasks SET status='withdrawn',withdrawal_reason=?,updated_at=${db.NOW} WHERE id=?`, reason, t.id); return res.json({ ok: true });
+  }
   const next = { assigned: 'accepted', accepted: 'submitted', rejected: 'accepted' }[t.status];
-  if (!next || (req.body || {}).status !== next) return res.status(400).json({ error: 'that step is not allowed now' });
+  if (!next || b.status !== next) return res.status(400).json({ error: 'that step is not allowed now' });
   await db.run(`UPDATE assigned_tasks SET status=?,updated_at=${db.NOW} WHERE id=?`, next, t.id); res.json({ ok: true });
 });
+app.delete('/api/my/tasks/:id', auth, async (req, res) => { await db.run('UPDATE assigned_tasks SET user_hidden=1 WHERE id=? AND user_id=?', req.params.id, req.user.id); res.json({ ok: true }); });
 
 // ---- climate problem reports: the location sent is where the problem was found (a fresh GPS reading), not the saved home location ----
 const RTYPES = ['forest_clearing', 'fire', 'charcoal', 'erosion', 'water_source', 'wetland', 'overgrazing', 'pollution', 'other'];
@@ -143,17 +184,28 @@ app.post('/api/reports', auth, need('farmer', 'pastoralist'), rateLimit({ window
   if (!RTYPES.includes(b.type)) return res.status(400).json({ error: 'unknown problem type' });
   if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || b.lat == null || b.lng == null) return res.status(400).json({ error: 'a location is required' });
   const photo = typeof b.photo === 'string' && b.photo.startsWith('data:image/jpeg') && b.photo.length < 500000 ? b.photo : null;
-  const r = await db.run('INSERT INTO reports(user_id,type,summary,lat,lng,acc,photo,source) VALUES(?,?,?,?,?,?,?,?) RETURNING id', req.user.id, b.type, String(b.summary || '').slice(0, 300), lat, lng, +b.acc || null, photo, 'ai');
+  const r = await db.run('INSERT INTO reports(user_id,type,summary,lat,lng,acc,photo,source) VALUES(?,?,?,?,?,?,?,?) RETURNING id', req.user.id, b.type, String(b.summary || '').slice(0, 300), lat, lng, +b.acc || null, photo, b.camera_capture === true ? 'camera' : 'ai');
   res.status(201).json({ id: r.id });
 });
 
 // ---- Agri AI ----
+const cleanWeather = w => (w && typeof w === 'object' ? { temperature: num(w.temperature), feels: num(w.feels), humidity: num(w.humidity), wind: num(w.wind), rain: num(w.rain), clouds: num(w.clouds), code: num(w.code), rainChance: num(w.rainChance), soilMoisture: num(w.soilMoisture), updatedAt: String(w.updatedAt || '').slice(0, 30) } : null);
 app.post('/api/ai/ask', auth, aiLimit, async (req, res) => {
   const b = req.body || {}, u = await db.get('SELECT language,role,profile FROM users WHERE id=?', req.user.id); if (!u) return res.sendStatus(404);
-  const hist = Array.isArray(b.history) ? b.history.slice(-6).filter(h => h && h.x) : [];
+  const hist = Array.isArray(b.history) ? b.history.slice(-8).filter(h => h && h.x) : [];
   const docs = Array.isArray(b.docs) ? b.docs.slice(0, 2).filter(d => d && d.mime === 'application/pdf' && typeof d.data === 'string' && d.data.length < 7e6) : [];
-  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, +b.tzOffsetMin || 0, u.role, itemsOf(u.profile), await gcfg(), hist, docs));
+  const l = b.location || {}, lat = num(l.lat), lng = num(l.lng);
+  const location = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng, accuracyM: num(l.accuracyM) ?? undefined, weather: cleanWeather(l.weather) } : null;
+  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, +b.tzOffsetMin || 0, u.role, itemsOf(u.profile), await gcfg(), hist, docs, location, String(b.memory || '').slice(0, 1000)));
 });
+// the AI adds lasting farm facts to the user's memory notes (the app stores them on the phone)
+app.post('/api/ai/memory', auth, aiLimit, async (req, res) => {
+  const b = req.body || {}, old = String(b.memory || '').slice(0, 1000);
+  const m = await ai.updateMemory(String(b.prompt || ''), b.language, old, await gcfg());
+  res.json({ memory: m === null ? old : m });
+});
+// Swahili voice from the server is not set up yet; the app falls back to the phone's own voice
+app.post('/api/ai/voice', auth, (req, res) => res.status(501).json({ error: 'not available' }));
 app.post('/api/ai/photo-scan', auth, aiLimit, async (req, res) => {
   const u = await db.get('SELECT language,role FROM users WHERE id=?', req.user.id); if (!u) return res.sendStatus(404);
   try { res.json(await ai.analysePhoto((req.body || {}).image_base64, u.language, u.role, await gcfg())); } catch (e) { res.status(502).json({ error: e.message }); }
@@ -190,13 +242,13 @@ app.post('/api/staff/assign', auth, adminOnly, async (req, res) => {
   if (!uid) return res.status(404).json({ error: 'user not found' });
   await db.run('INSERT INTO assigned_tasks(user_id,title,details,report_id) VALUES(?,?,?,?)', uid, String(b.title).slice(0, 120), String(b.details || '').slice(0, 1000), b.report_id || null); res.status(201).json({ ok: true });
 });
-app.get('/api/staff/tasks', auth, adminOnly, async (req, res) => res.json(await db.all('SELECT a.id,a.title,a.details,a.status,a.note,a.updated_at,u.phone,u.name FROM assigned_tasks a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 300')));
+app.get('/api/staff/tasks', auth, adminOnly, async (req, res) => res.json(await db.all('SELECT a.id,a.title,a.details,a.status,a.note,a.withdrawal_reason,a.updated_at,u.phone,u.name FROM assigned_tasks a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 300')));
 app.post('/api/staff/tasks/:id/review', auth, adminOnly, async (req, res) => {
   const t = await db.get('SELECT * FROM assigned_tasks WHERE id=?', req.params.id); if (!t || t.status !== 'submitted') return res.status(400).json({ error: 'only submitted tasks can be reviewed' });
   await db.run(`UPDATE assigned_tasks SET status=?,note=?,updated_at=${db.NOW} WHERE id=?`, (req.body || {}).approve ? 'approved' : 'rejected', String((req.body || {}).note || '').slice(0, 300), t.id); res.json({ ok: true });
 });
 // Gemini key and model are kept on the server and never sent to users
-app.get('/api/staff/ai', auth, adminOnly, async (req, res) => { const c = await gcfg(); res.json({ has_key: !!c.key, hint: c.key ? '••••' + c.key.slice(-4) : '', model: c.model, from: (await db.setting('gemini_key')) ? 'saved here' : (process.env.GEMINI_API_KEY ? 'server settings' : '') }); });
+app.get('/api/staff/ai', auth, adminOnly, async (req, res) => { const c = await gcfg(); res.json({ has_key: !!c.key, hint: c.key ? '••••' + c.key.slice(-4) : '', model: c.model, from: process.env.GEMINI_API_KEY ? 'server settings (Render)' : ((await db.setting('gemini_key')) ? 'saved here' : '') }); });
 app.put('/api/staff/ai', auth, adminOnly, async (req, res) => {
   const b = req.body || {};
   if (b.clear) await db.setSetting('gemini_key', ''); else if (typeof b.key === 'string' && b.key.trim()) await db.setSetting('gemini_key', b.key.trim());
@@ -204,6 +256,19 @@ app.put('/api/staff/ai', auth, adminOnly, async (req, res) => {
   res.json({ ok: true });
 });
 app.post('/api/staff/ai/test', auth, adminOnly, async (req, res) => { try { res.json({ ok: true, reply: await ai.test(await gcfg()) }); } catch (e) { res.status(502).json({ error: e.message }); } });
+
+// ---- admin: send alerts to farmers and pastoralists ----
+app.get('/api/staff/alerts', auth, adminOnly, async (req, res) => res.json(await db.all('SELECT a.id,a.title,a.body,a.severity,a.category,a.audience,a.created_at,(SELECT COUNT(*)::int FROM alert_reads r WHERE r.alert_id=a.id) AS reads FROM alerts a ORDER BY a.id DESC LIMIT 200')));
+app.post('/api/staff/alerts', auth, adminOnly, async (req, res) => {
+  const b = req.body || {}, title = String(b.title || '').trim().slice(0, 120), body = String(b.body || '').trim().slice(0, 1500);
+  if (!title || !body) return res.status(400).json({ error: 'a title and a message are required' });
+  const sev = ['info', 'warning', 'urgent'].includes(b.severity) ? b.severity : 'info';
+  const cat = ['general', 'weather', 'crop', 'livestock', 'water', 'pests'].includes(b.category) ? b.category : 'general';
+  const aud = ['all', 'farmer', 'pastoralist'].includes(b.audience) ? b.audience : 'all';
+  const r = await db.run('INSERT INTO alerts(title,body,severity,category,audience,author_id) VALUES(?,?,?,?,?,?) RETURNING id', title, body, sev, cat, aud, req.user.id);
+  res.status(201).json({ id: r.id });
+});
+app.delete('/api/staff/alerts/:id', auth, adminOnly, async (req, res) => { await db.run('DELETE FROM alert_reads WHERE alert_id=?', req.params.id); await db.run('DELETE FROM alerts WHERE id=?', req.params.id); res.json({ ok: true }); });
 
 // any error thrown inside a route ends up here instead of crashing the server
 app.use((err, req, res, next) => {
