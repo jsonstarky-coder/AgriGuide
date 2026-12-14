@@ -196,11 +196,11 @@ app.post('/api/ai/ask', auth, aiLimit, async (req, res) => {
   const docs = Array.isArray(b.docs) ? b.docs.slice(0, 2).filter(d => d && d.mime === 'application/pdf' && typeof d.data === 'string' && d.data.length < 7e6) : [];
   const l = b.location || {}, lat = num(l.lat), lng = num(l.lng);
   const location = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng, accuracyM: num(l.accuracyM) ?? undefined, weather: cleanWeather(l.weather) } : null;
-  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, +b.tzOffsetMin || 0, u.role, itemsOf(u.profile), await gcfg(), hist, docs, location, String(b.memory || '').slice(0, 1000)));
+  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, +b.tzOffsetMin || 0, u.role, itemsOf(u.profile), await gcfg(), hist, docs, location, String(b.memory || '').slice(-24000)));
 });
 // the AI adds lasting farm facts to the user's memory notes (the app stores them on the phone)
 app.post('/api/ai/memory', auth, aiLimit, async (req, res) => {
-  const b = req.body || {}, old = String(b.memory || '').slice(0, 1000);
+  const b = req.body || {}, old = String(b.memory || '').slice(-24000);
   const m = await ai.updateMemory(String(b.prompt || ''), b.language, old, await gcfg());
   res.json({ memory: m === null ? old : m });
 });
