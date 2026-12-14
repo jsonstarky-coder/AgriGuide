@@ -190,19 +190,43 @@ app.post('/api/reports', auth, need('farmer', 'pastoralist'), rateLimit({ window
 
 // ---- Agri AI ----
 const cleanWeather = w => (w && typeof w === 'object' ? { temperature: num(w.temperature), feels: num(w.feels), humidity: num(w.humidity), wind: num(w.wind), rain: num(w.rain), clouds: num(w.clouds), code: num(w.code), rainChance: num(w.rainChance), soilMoisture: num(w.soilMoisture), updatedAt: String(w.updatedAt || '').slice(0, 30) } : null);
+// the real planner, assigned tasks and alerts, so the AI can review and advise from facts
+async function plannerContext(uid, off, role) {
+  const loc = iso => new Date(Date.parse(iso) - off * 60000).toISOString().slice(0, 16).replace('T', ' ');
+  const since = new Date(Date.now() - 2 * 864e5).toISOString();
+  const tasks = await db.all('SELECT t.id,t.plan_id,p.title AS plan,t.title,t.due_at,t.done FROM tasks t JOIN plans p ON p.id=t.plan_id WHERE t.user_id=? AND (t.done=0 OR t.due_at>=?) ORDER BY t.due_at LIMIT 90', uid, since);
+  const plans = await db.all('SELECT id,title FROM plans WHERE user_id=? ORDER BY id DESC LIMIT 30', uid);
+  const asg = await db.all("SELECT title,status FROM assigned_tasks WHERE user_id=? AND status NOT IN ('approved','withdrawn') AND COALESCE(user_hidden,0)=0 ORDER BY id DESC LIMIT 8", uid);
+  const al = await db.all("SELECT title,body,severity FROM alerts WHERE audience IN ('all',?) ORDER BY id DESC LIMIT 5", role);
+  const now = Date.now(), lines = ['Now (user local time): ' + loc(new Date(now).toISOString())];
+  lines.push('Plans: ' + (plans.length ? plans.map(p => '#' + p.id + ' ' + p.title).join('; ') : 'none'));
+  lines.push('Tasks (id, plan, title, due in local time, state):');
+  tasks.forEach(t => lines.push('- #' + t.id + ' [plan #' + t.plan_id + ' ' + t.plan + '] ' + t.title + ' | ' + loc(t.due_at) + ' | ' + (t.done ? 'done' : Date.parse(t.due_at) < now ? 'OVERDUE' : 'upcoming')));
+  if (!tasks.length) lines.push('- none');
+  if (asg.length) { lines.push('Tasks assigned by the agriculture office:'); asg.forEach(a => lines.push('- ' + a.title + ' (' + a.status + ')')); }
+  if (al.length) { lines.push('Recent alerts from the agriculture office:'); al.forEach(a => lines.push('- [' + a.severity + '] ' + a.title + ': ' + String(a.body).slice(0, 160))); }
+  return { text: lines.join('\n'), tasks: tasks.map(t => ({ id: t.id, plan_id: t.plan_id, plan: t.plan, title: t.title, due_at: t.due_at, done: !!t.done })), plans };
+}
 app.post('/api/ai/ask', auth, aiLimit, async (req, res) => {
   const b = req.body || {}, u = await db.get('SELECT language,role,profile FROM users WHERE id=?', req.user.id); if (!u) return res.sendStatus(404);
   const hist = Array.isArray(b.history) ? b.history.slice(-8).filter(h => h && h.x) : [];
   const docs = Array.isArray(b.docs) ? b.docs.slice(0, 2).filter(d => d && d.mime === 'application/pdf' && typeof d.data === 'string' && d.data.length < 7e6) : [];
-  const l = b.location || {}, lat = num(l.lat), lng = num(l.lng);
+  const l = b.location || {}, lat = num(l.lat), lng = num(l.lng), off = num(b.tzOffsetMin) || 0;
   const location = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng, accuracyM: num(l.accuracyM) ?? undefined, weather: cleanWeather(l.weather) } : null;
-  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, +b.tzOffsetMin || 0, u.role, itemsOf(u.profile), await gcfg(), hist, docs, location, String(b.memory || '').slice(-24000)));
+  const ctx = await plannerContext(req.user.id, off, u.role);
+  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, off, u.role, itemsOf(u.profile), await gcfg(), hist, docs, location, String(b.memory || '').slice(0, 6000), ctx));
 });
-// the AI adds lasting farm facts to the user's memory notes (the app stores them on the phone)
+// memory: the AI picks lasting facts from a message and files them into groups (the phone stores them)
 app.post('/api/ai/memory', auth, aiLimit, async (req, res) => {
-  const b = req.body || {}, old = String(b.memory || '').slice(-24000);
-  const m = await ai.updateMemory(String(b.prompt || ''), b.language, old, await gcfg());
-  res.json({ memory: m === null ? old : m });
+  const b = req.body || {};
+  const titles = Array.isArray(b.titles) ? b.titles.slice(0, 60).map(t => ({ id: String((t && t.id) || '').slice(0, 20), title: String((t && t.title) || '').slice(0, 60) })) : [];
+  res.json({ facts: await ai.extractFacts(String(b.prompt || ''), b.language, titles, await gcfg()) });
+});
+// memory: tidy one big group (merge duplicates, split into clear groups)
+app.post('/api/ai/memory/organize', auth, aiLimit, async (req, res) => {
+  const b = req.body || {};
+  const items = Array.isArray(b.items) ? b.items.slice(0, 120).map(x => ({ text: String((x && x.text) || '').slice(0, 400) })) : [];
+  res.json({ groups: await ai.organizeMemory(String(b.title || ''), items, b.language, await gcfg()) });
 });
 // Swahili voice from the server is not set up yet; the app falls back to the phone's own voice
 app.post('/api/ai/voice', auth, (req, res) => res.status(501).json({ error: 'not available' }));
