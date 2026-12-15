@@ -1,0 +1,16 @@
+{
+  "name": "agriguide",
+  "version": "1.0.0",
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "bundle": "node build-webapp.js",
+    "build:apk": "node build-webapp.js && eas build -p android --profile preview"
+  },
+  "dependencies": {
+    "expo": "~54.0.0",
+    "react": "19.1.0",
+    "react-native": "0.81.4",
+    "react-native-webview": "13.15.0"
+  }
+}

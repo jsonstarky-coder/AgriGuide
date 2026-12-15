@@ -9,3 +9,5 @@ data.db-wal
 android
 www
 npm-debug.log*
+app
+_migration_backup

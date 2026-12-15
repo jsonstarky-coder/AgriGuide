@@ -7,6 +7,8 @@ const SECRET = process.env.JWT_SECRET || 'dev-secret';
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed so rate limits count each user separately
 app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null, defaultSrc: ["'self'"], scriptSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:'], connectSrc: ["'self'", 'https://api.open-meteo.com'] } } }), cors(), express.json({ limit: '8mb' }));
+// Farmers and pastoralists use the mobile app. Only staff use the website (/admin and /officer).
+app.get('/', (req, res) => res.type('html').send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AgriGuide</title><body style="font-family:system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 20px;line-height:1.6"><h2>AgriGuide</h2><p>Farmers and pastoralists use the AgriGuide mobile app.</p><p>Staff: <a href="/admin">Admin</a> &middot; <a href="/officer">Officer</a></p></body>'));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 const sign = u => jwt.sign({ id: u.id, role: u.role }, SECRET, { expiresIn: '30d' });
 const auth = (req, res, next) => { try { req.user = jwt.verify((req.headers.authorization || '').replace('Bearer ', ''), SECRET); next(); } catch { res.status(401).json({ error: 'login required' }); } };
@@ -308,5 +310,5 @@ app.use((err, req, res, next) => {
   if (process.env.ADMIN_PHONE && process.env.ADMIN_PASSWORD && !(await db.get("SELECT 1 FROM users WHERE role='admin'")))
     await db.run('INSERT INTO users(phone,name,role,password_hash) VALUES(?,?,?,?)', process.env.ADMIN_PHONE, process.env.ADMIN_NAME || 'Admin', 'admin', bcrypt.hashSync(process.env.ADMIN_PASSWORD, 10));
   const port = process.env.PORT || 3000;
-  app.listen(port, '0.0.0.0', () => console.log('AgriGuide running on port ' + port + '  (app: /   admin/officer: /admin)'));
+  app.listen(port, '0.0.0.0', () => console.log('AgriGuide server running on port ' + port + '  (staff pages: /admin and /officer)'));
 })().catch(e => { console.error('Startup failed:', e.message); process.exit(1); });

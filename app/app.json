@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "AgriGuide",
+    "slug": "agriguide",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "AgriGuide uses the microphone so you can speak your questions.",
+          "speechRecognitionPermission": "AgriGuide uses speech recognition to turn your voice into text."
+        }
+      ]
+    ],
+    "android": {
+      "package": "com.jsonstarky.agriguide",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA",
+        "RECORD_AUDIO",
+        "POST_NOTIFICATIONS"
+      ]
+    },
+    "extra": {
+      "eas": {
+        "projectId": "9e66d227-3b9c-456e-bca4-9263425196f9"
+      }
+    }
+  }
+}
