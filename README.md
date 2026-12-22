@@ -8,7 +8,7 @@
 5. Terminal: `npm start`
 
 ## Addresses
-- The app for farmers and pastoralists: http://localhost:3000
-- Admin and officer page:               http://localhost:3000/admin   (or /officer)
+- Admin dashboard:                       http://localhost:3000 (or /admin)
+- Officer dashboard:                     http://localhost:3000/officer
 
-Sign in to /admin with ADMIN_PHONE and ADMIN_PASSWORD. Admins can add named admins and officers from the staff settings. Update account contact details and password from Settings. AI provider credentials are read only by the server from .env; never commit a real credential to source control.
+The root address redirects to the admin dashboard. Sign in with ADMIN_PHONE and ADMIN_PASSWORD. Admins can add named admins and officers from the staff settings. Update account contact details and password from Settings. AI provider credentials are read only by the server from .env; never commit a real credential to source control.
