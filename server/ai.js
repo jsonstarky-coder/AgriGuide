@@ -200,8 +200,17 @@ async function gemini(cfg, { system: sys, parts, history = [], json = false, max
   return text;
 }
 const parseJson = raw => JSON.parse(String(raw).replace(/^\s*```json|```\s*$/g, '').trim());
-async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], docs = [], location = null, memory = '', ctx = null) {
-  const L = lang === 'sw' ? 'sw' : 'en', r = R(role), base = rules(prompt, L, off, role, rec);
+async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], docs = [], location = null, memory = '', ctx = null, ref = null) {
+  const L = lang === 'sw' ? 'sw' : 'en', r = R(role);
+  // The app sends only the title of the plan or task the user opened ("Plan: Maize season").
+  // The real details come from the user's planner on the server, so the request itself stays tiny.
+  if (ref && /^\s*(plan|task|mpango|kazi)\s*:/i.test(String(prompt || ''))) {
+    const what = ref.t === 'task';
+    prompt = L === 'sw'
+      ? 'Kagua ' + (what ? 'kazi hii' : 'mpango huu') + ' kwa kutumia taarifa halisi zilizo kwenye Mpango wangu, kisha unishauri na upendekeze mabadiliko kama yanahitajika.'
+      : 'Review this ' + (what ? 'task' : 'plan') + ' using the real details in my planner, then advise me and suggest changes if they are needed.';
+  }
+  const base = rules(prompt, L, off, role, rec);
   const sysErr = L === 'sw' ? 'Hitilafu ya mfumo. Tafadhali jaribu tena baadaye.' : 'System error. Please try again later.';
 
   // 1. "Review my plan", "fix my schedule", "move this task"... use the REAL planner and may propose changes

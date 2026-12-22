@@ -21,12 +21,18 @@
         "CAMERA",
         "RECORD_AUDIO",
         "POST_NOTIFICATIONS"
-      ]
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-foreground.png",
+        "backgroundImage": "./assets/adaptive-background.png"
+      }
     },
     "extra": {
       "eas": {
         "projectId": "9e66d227-3b9c-456e-bca4-9263425196f9"
       }
-    }
+    },
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic"
   }
 }

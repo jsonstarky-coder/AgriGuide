@@ -14,7 +14,7 @@ const sign = u => jwt.sign({ id: u.id, role: u.role }, SECRET, { expiresIn: '30d
 const auth = (req, res, next) => { try { req.user = jwt.verify((req.headers.authorization || '').replace('Bearer ', ''), SECRET); next(); } catch { res.status(401).json({ error: 'login required' }); } };
 const need = (...roles) => (req, res, next) => (roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'not allowed for your role' }));
 const staff = need('admin', 'officer'), adminOnly = need('admin');
-const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 });
+const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, message: { error: 'Too many sign-in attempts. Please wait a few minutes and try again.' } });
 const aiLimit = rateLimit({ windowMs: 60 * 1000, max: 20 });
 const future = s => Date.parse(s) > Date.now();
 // the key and model set in Render (environment variables) win over anything saved in the admin page
@@ -40,7 +40,8 @@ app.post('/api/auth/register', authLimit, async (req, res) => {
   res.status(201).json({ token: sign({ id: r.id, role }), role });
 });
 app.post('/api/auth/login', authLimit, async (req, res) => {
-  const u = await db.get('SELECT * FROM users WHERE phone=?', (req.body || {}).phone || '');
+  const ph = String((req.body || {}).phone || '').replace(/[\s-]/g, ''), bare = ph.replace(/^\+/, '');
+  const u = await db.get('SELECT * FROM users WHERE phone IN (?,?,?) ORDER BY id LIMIT 1', ph, bare, '+' + bare);
   if (!u || !bcrypt.compareSync((req.body || {}).password || '', u.password_hash)) return res.status(401).json({ error: 'wrong phone or password' });
   res.json({ token: sign(u), role: u.role });
 });
@@ -193,7 +194,7 @@ app.post('/api/reports', auth, need('farmer', 'pastoralist'), rateLimit({ window
 // ---- Agri AI ----
 const cleanWeather = w => (w && typeof w === 'object' ? { temperature: num(w.temperature), feels: num(w.feels), humidity: num(w.humidity), wind: num(w.wind), rain: num(w.rain), clouds: num(w.clouds), code: num(w.code), rainChance: num(w.rainChance), soilMoisture: num(w.soilMoisture), updatedAt: String(w.updatedAt || '').slice(0, 30) } : null);
 // the real planner, assigned tasks and alerts, so the AI can review and advise from facts
-async function plannerContext(uid, off, role) {
+async function plannerContext(uid, off, role, ref) {
   const loc = iso => new Date(Date.parse(iso) - off * 60000).toISOString().slice(0, 16).replace('T', ' ');
   const since = new Date(Date.now() - 2 * 864e5).toISOString();
   const tasks = await db.all('SELECT t.id,t.plan_id,p.title AS plan,t.title,t.due_at,t.done FROM tasks t JOIN plans p ON p.id=t.plan_id WHERE t.user_id=? AND (t.done=0 OR t.due_at>=?) ORDER BY t.due_at LIMIT 90', uid, since);
@@ -207,6 +208,17 @@ async function plannerContext(uid, off, role) {
   if (!tasks.length) lines.push('- none');
   if (asg.length) { lines.push('Tasks assigned by the agriculture office:'); asg.forEach(a => lines.push('- ' + a.title + ' (' + a.status + ')')); }
   if (al.length) { lines.push('Recent alerts from the agriculture office:'); al.forEach(a => lines.push('- [' + a.severity + '] ' + a.title + ': ' + String(a.body).slice(0, 160))); }
+  // the plan or task the user opened with the Agri AI button: the app only sent its title, the details come from here
+  if (ref && Number.isInteger(ref.id)) {
+    let plan = null, focus = [];
+    if (ref.t === 'task') { const t = await db.get('SELECT t.id,t.plan_id,t.title,t.due_at,t.done,p.title AS plan FROM tasks t JOIN plans p ON p.id=t.plan_id WHERE t.id=? AND t.user_id=?', ref.id, uid); if (t) { plan = { id: t.plan_id, title: t.plan }; focus = [t]; } }
+    else { plan = await db.get('SELECT id,title FROM plans WHERE id=? AND user_id=?', ref.id, uid); if (plan) focus = await db.all('SELECT t.id,t.plan_id,p.title AS plan,t.title,t.due_at,t.done FROM tasks t JOIN plans p ON p.id=t.plan_id WHERE t.plan_id=? AND t.user_id=? ORDER BY t.due_at LIMIT 60', plan.id, uid); }
+    if (plan) {
+      const known = new Set(tasks.map(t => t.id)); focus.forEach(t => { if (!known.has(t.id)) { tasks.push(t); known.add(t.id); } });
+      if (!plans.some(p => p.id === plan.id)) plans.push({ id: plan.id, title: plan.title });
+      lines.unshift('FOCUS: the user opened ' + (ref.t === 'task' ? 'task #' + ref.id : 'plan #' + plan.id + ' "' + plan.title + '"') + ' in the Planner and tapped Agri AI. Task ids in this focus: ' + focus.map(t => '#' + t.id).join(', ') + '. Review this item first.');
+    }
+  }
   return { text: lines.join('\n'), tasks: tasks.map(t => ({ id: t.id, plan_id: t.plan_id, plan: t.plan, title: t.title, due_at: t.due_at, done: !!t.done })), plans };
 }
 app.post('/api/ai/ask', auth, aiLimit, async (req, res) => {
@@ -215,8 +227,9 @@ app.post('/api/ai/ask', auth, aiLimit, async (req, res) => {
   const docs = Array.isArray(b.docs) ? b.docs.slice(0, 2).filter(d => d && d.mime === 'application/pdf' && typeof d.data === 'string' && d.data.length < 7e6) : [];
   const l = b.location || {}, lat = num(l.lat), lng = num(l.lng), off = num(b.tzOffsetMin) || 0;
   const location = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng, accuracyM: num(l.accuracyM) ?? undefined, weather: cleanWeather(l.weather) } : null;
-  const ctx = await plannerContext(req.user.id, off, u.role);
-  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, off, u.role, itemsOf(u.profile), await gcfg(), hist, docs, location, String(b.memory || '').slice(0, 6000), ctx));
+  const rf = b.ref && typeof b.ref === 'object' ? { t: b.ref.t === 'task' ? 'task' : 'plan', id: Number.parseInt(b.ref.id, 10) } : null;
+  const ctx = await plannerContext(req.user.id, off, u.role, rf);
+  res.json(await ai.ask(String(b.prompt || '').slice(0, 8000), b.language || u.language, off, u.role, itemsOf(u.profile), await gcfg(), hist, docs, location, String(b.memory || '').slice(0, 6000), ctx, rf));
 });
 // memory: the AI picks lasting facts from a message and files them into groups (the phone stores them)
 app.post('/api/ai/memory', auth, aiLimit, async (req, res) => {
@@ -231,7 +244,29 @@ app.post('/api/ai/memory/organize', auth, aiLimit, async (req, res) => {
   res.json({ groups: await ai.organizeMemory(String(b.title || ''), items, b.language, await gcfg()) });
 });
 // Swahili voice from the server is not set up yet; the app falls back to the phone's own voice
-app.post('/api/ai/voice', auth, (req, res) => res.status(501).json({ error: 'not available' }));
+// ---- voice: Microsoft Azure neural voices (Swahili and English) ----
+const xmlEsc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+const voiceReady = () => !!(process.env.AZURE_SPEECH_KEY && process.env.AZURE_SPEECH_REGION);
+async function synthesize(text, lang) {
+  const sw = lang === 'sw';
+  const voice = sw ? (process.env.AZURE_VOICE_SW || 'sw-TZ-RehemaNeural') : (process.env.AZURE_VOICE_EN || 'en-TZ-ImaniNeural');
+  const xmlLang = voice.split('-').slice(0, 2).join('-');
+  const ssml = '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="' + xmlLang + '"><voice name="' + voice + '">' + xmlEsc(text) + '</voice></speak>';
+  const r = await fetch('https://' + process.env.AZURE_SPEECH_REGION + '.tts.speech.microsoft.com/cognitiveservices/v1', {
+    method: 'POST',
+    headers: { 'Ocp-Apim-Subscription-Key': process.env.AZURE_SPEECH_KEY, 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'User-Agent': 'AgriGuide' },
+    body: ssml
+  });
+  if (!r.ok) { const body = (await r.text().catch(() => '')).slice(0, 200); console.error('Azure speech error ' + r.status + ' (' + voice + '): ' + body); throw new Error('voice service answered ' + r.status); }
+  return Buffer.from(await r.arrayBuffer());
+}
+app.post('/api/ai/voice', auth, aiLimit, async (req, res) => {
+  if (!voiceReady()) return res.status(501).json({ error: 'not available' });
+  const text = String((req.body || {}).text || '').replace(/[*#_`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 2500);
+  if (!text) return res.status(400).json({ error: 'nothing to say' });
+  try { res.set('Content-Type', 'audio/mpeg').set('Cache-Control', 'no-store').send(await synthesize(text, (req.body || {}).lang === 'sw' ? 'sw' : 'en')); }
+  catch (e) { res.status(502).json({ error: 'voice failed' }); }
+});
 app.post('/api/ai/photo-scan', auth, aiLimit, async (req, res) => {
   const u = await db.get('SELECT language,role FROM users WHERE id=?', req.user.id); if (!u) return res.sendStatus(404);
   try { res.json(await ai.analysePhoto((req.body || {}).image_base64, u.language, u.role, await gcfg())); } catch (e) { res.status(502).json({ error: e.message }); }
@@ -296,6 +331,35 @@ app.post('/api/staff/alerts', auth, adminOnly, async (req, res) => {
 });
 app.delete('/api/staff/alerts/:id', auth, adminOnly, async (req, res) => { await db.run('DELETE FROM alert_reads WHERE alert_id=?', req.params.id); await db.run('DELETE FROM alerts WHERE id=?', req.params.id); res.json({ ok: true }); });
 
+// ---- admin: numbers for the overview page ----
+app.get('/api/staff/analytics', auth, adminOnly, async (req, res) => {
+  const day = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10) + ' 00:00:00';
+  const by = rows => Object.fromEntries(rows.map(r => [r.k, r.n]));
+  const [roles, repStatus, repType, taskStatus, plans, tasks, newUsers, usersDay, repDay] = await Promise.all([
+    db.all('SELECT role AS k, COUNT(*)::int AS n FROM users GROUP BY role'),
+    db.all('SELECT status AS k, COUNT(*)::int AS n FROM reports GROUP BY status'),
+    db.all('SELECT type AS k, COUNT(*)::int AS n FROM reports GROUP BY type ORDER BY n DESC'),
+    db.all('SELECT status AS k, COUNT(*)::int AS n FROM assigned_tasks GROUP BY status'),
+    db.get('SELECT COUNT(*)::int AS n FROM plans'),
+    db.get('SELECT COUNT(*)::int AS total, COALESCE(SUM(done),0)::int AS done FROM tasks'),
+    db.get('SELECT COUNT(*)::int AS n FROM users WHERE created_at>=?', day(7)),
+    db.all('SELECT substr(created_at,1,10) AS k, COUNT(*)::int AS n FROM users WHERE created_at>=? GROUP BY 1 ORDER BY 1', day(13)),
+    db.all('SELECT substr(created_at,1,10) AS k, COUNT(*)::int AS n FROM reports WHERE created_at>=? GROUP BY 1 ORDER BY 1', day(13)),
+  ]);
+  res.json({ users: by(roles), newUsers7: newUsers.n, reports: by(repStatus), reportTypes: repType, assigned: by(taskStatus), plans: plans.n, tasks, usersPerDay: usersDay, reportsPerDay: repDay });
+});
+app.get('/api/staff/health', auth, adminOnly, async (req, res) => {
+  const t0 = Date.now(); let dbOk = false; try { await db.get('SELECT 1 AS ok'); dbOk = true; } catch (e) { /* reported below */ }
+  const c = await gcfg();
+  res.json({ time: new Date().toISOString(), uptimeSec: Math.round(process.uptime()), node: process.version, database: { ok: dbOk, ms: Date.now() - t0 }, ai: { configured: !!c.key, model: c.model, source: process.env.GEMINI_API_KEY ? 'server settings' : (c.key ? 'saved in admin' : '') }, voice: { configured: voiceReady(), region: voiceReady() ? process.env.AZURE_SPEECH_REGION : '', swahili: process.env.AZURE_VOICE_SW || 'sw-TZ-RehemaNeural', english: process.env.AZURE_VOICE_EN || 'en-TZ-ImaniNeural' } });
+});
+app.post('/api/staff/voice/test', auth, adminOnly, async (req, res) => {
+  if (!voiceReady()) return res.status(501).json({ error: 'AZURE_SPEECH_KEY and AZURE_SPEECH_REGION are not set on the server yet.' });
+  const lang = (req.body || {}).lang === 'sw' ? 'sw' : 'en';
+  try { const mp3 = await synthesize(lang === 'sw' ? 'Habari, mimi ni Agri AI. Sauti inafanya kazi.' : 'Hello, this is Agri AI. The voice is working.', lang); res.json({ ok: true, bytes: mp3.length, audio: mp3.toString('base64') }); }
+  catch (e) { res.status(502).json({ error: e.message }); }
+});
+
 // any error thrown inside a route ends up here instead of crashing the server
 app.use((err, req, res, next) => {
   console.error(err);
@@ -307,8 +371,14 @@ app.use((err, req, res, next) => {
 
 (async () => {
   await db.init();
-  if (process.env.ADMIN_PHONE && process.env.ADMIN_PASSWORD && !(await db.get("SELECT 1 FROM users WHERE role='admin'")))
-    await db.run('INSERT INTO users(phone,name,role,password_hash) VALUES(?,?,?,?)', process.env.ADMIN_PHONE, process.env.ADMIN_NAME || 'Admin', 'admin', bcrypt.hashSync(process.env.ADMIN_PASSWORD, 10));
+  // The admin phone and password set in the server settings (ADMIN_PHONE / ADMIN_PASSWORD) are the source of truth:
+  // the account is created, or its password and role are repaired, every time the server starts.
+  if (process.env.ADMIN_PHONE && process.env.ADMIN_PASSWORD) {
+    const ph = String(process.env.ADMIN_PHONE).replace(/[\s-]/g, ''), hash = bcrypt.hashSync(process.env.ADMIN_PASSWORD, 10);
+    const ex = await db.get('SELECT id FROM users WHERE phone IN (?,?,?) ORDER BY id LIMIT 1', ph, ph.replace(/^\+/, ''), '+' + ph.replace(/^\+/, ''));
+    if (ex) await db.run("UPDATE users SET role='admin',password_hash=?,name=CASE WHEN COALESCE(name,'')='' THEN ? ELSE name END WHERE id=?", hash, process.env.ADMIN_NAME || 'Admin', ex.id);
+    else await db.run('INSERT INTO users(phone,name,role,password_hash) VALUES(?,?,?,?)', ph, process.env.ADMIN_NAME || 'Admin', 'admin', hash);
+  }
   const port = process.env.PORT || 3000;
   app.listen(port, '0.0.0.0', () => console.log('AgriGuide server running on port ' + port + '  (staff pages: /admin and /officer)'));
 })().catch(e => { console.error('Startup failed:', e.message); process.exit(1); });
