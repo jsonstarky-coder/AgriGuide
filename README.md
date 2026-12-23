@@ -11,4 +11,4 @@
 - Admin dashboard:                       http://localhost:3000 (or /admin)
 - Officer dashboard:                     http://localhost:3000/officer
 
-The root address redirects to the admin dashboard. Sign in with ADMIN_PHONE and ADMIN_PASSWORD. Admins can add named admins and officers from the staff settings. Update account contact details and password from Settings. AI provider credentials are read only by the server from .env; never commit a real credential to source control.
+The root address redirects to the admin dashboard. Sign in with ADMIN_PHONE and ADMIN_PASSWORD. Admins can add named admins and officers from the staff settings. Update account contact details and password from Settings. AI provider credentials are read only by the server from .env; never commit a real credential to source control. To enable Microsoft Azure speech (including Swahili), set AZURE_SPEECH_KEY and AZURE_SPEECH_REGION on the server.

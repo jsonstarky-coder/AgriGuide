@@ -17,7 +17,7 @@ const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, message: { erro
 const aiLimit = rateLimit({ windowMs: 60 * 1000, max: 20 });
 const future = s => Date.parse(s) > Date.now();
 // the key and model set in Render (environment variables) win over anything saved in the admin page
-const gcfg = async () => ({ key: process.env.GEMINI_API_KEY || (await db.setting('gemini_key')) || '', model: process.env.GEMINI_MODEL || (await db.setting('gemini_model')) || 'gemini-3.8-flash' });
+const gcfg = async () => ({ key: process.env.GEMINI_API_KEY || (await db.setting('gemini_key')) || '', model: process.env.GEMINI_MODEL || (await db.setting('gemini_model')) || 'gemini-3.5-flash-lite' });
 const stamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(+v) ? null : +v);
 const itemsOf = profile => { try { return (JSON.parse(profile || '{}').items || []).filter(i => i && i.name).slice(0, 30).map(i => ({ name: String(i.name).slice(0, 40), qty: +i.qty || 0, unit: i.unit })); } catch { return []; } };
