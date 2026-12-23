@@ -175,17 +175,25 @@ async function gemini(cfg, { system: sys, parts, history = [], json = false, max
   const hist = history.filter(h => h && h.x).map(h => ({ role: h.u ? 'user' : 'model', parts: [{ text: String(h.x).slice(0, 1500) }] }));
   while (hist.length && hist[0].role !== 'user') hist.shift();
   const legacy = /2\.5/.test(cfg.model);
-  // newer Gemini models think before answering, and that thinking counts toward the limit, so they get extra room
-  const body = { systemInstruction: { parts: [{ text: sys }] }, contents: [...hist, { role: 'user', parts }], generationConfig: { maxOutputTokens: legacy ? max : max + 2048, temperature: json ? 0.3 : 0.7 } };
+  const gemini3 = /^gemini-3(?:[.-]|$)/i.test(cfg.model);
+  const body = { systemInstruction: { parts: [{ text: sys }] }, contents: [...hist, { role: 'user', parts }], generationConfig: { maxOutputTokens: max + (gemini3 ? 256 : 0), temperature: json ? 0.3 : 0.7 } };
   if (json) body.generationConfig.responseMimeType = 'application/json';
   if (legacy) body.generationConfig.thinkingConfig = { thinkingBudget: 0 }; // faster answers on the older models
+  else if (gemini3) body.generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
   let r, j;
   try {
     r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body)
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000)
     });
-    j = await r.json().catch(() => ({}));
-  } catch (e) { console.error('Gemini network error:', e.message); throw e; }
+    j = await r.json().catch(e => {
+      if (e.name === 'TimeoutError' || e.name === 'AbortError') throw e;
+      return {};
+    });
+  } catch (e) {
+    if (e.name === 'TimeoutError' || e.name === 'AbortError') console.error('Gemini request timed out after 25 seconds (' + cfg.model + ')');
+    else console.error('Gemini network error:', e.message);
+    throw e;
+  }
   if (!r.ok) {
     const m = (j.error && j.error.message) || 'Gemini HTTP ' + r.status;
     console.error('Gemini error (' + cfg.model + '): ' + m); // visible in the Render logs
@@ -212,6 +220,9 @@ async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], do
   }
   const base = rules(prompt, L, off, role, rec);
   const sysErr = L === 'sw' ? 'Hitilafu ya mfumo. Tafadhali jaribu tena baadaye.' : 'System error. Please try again later.';
+  const requestError = e => e && (e.name === 'TimeoutError' || e.name === 'AbortError')
+    ? L === 'sw' ? 'Huduma ya AI haikujibu ndani ya sekunde 25. Tafadhali jaribu tena.' : 'The AI service did not respond within 25 seconds. Please try again.'
+    : sysErr;
 
   // 1. "Review my plan", "fix my schedule", "move this task"... use the REAL planner and may propose changes
   if (isReview(prompt) && ctx) {
@@ -229,7 +240,7 @@ async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], do
       const obj = parseJson(raw);
       const changes = cleanChanges(obj.changes, ctx, off), reply = String(obj.reply || '').trim();
       return { mode: 'gemini', reply: reply || reviewFallback(ctx, L, off), draft: null, problem: null, doc: null, changes: changes.length ? changes : null };
-    } catch (e) { return { ...base, reply: sysErr, changes: null }; }
+    } catch (e) { return { ...base, reply: requestError(e), changes: null }; }
   }
 
   // 2. "Make me a plan for maize" creates a NEW plan draft
@@ -244,7 +255,7 @@ async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], do
       const tasks = (Array.isArray(obj.tasks) ? obj.tasks : []).slice(0, 14).map(t => ({ title: String(t.title || '').trim().slice(0, 140), due_at: new Date(t.due_at).toISOString(), repeat: 'none' })).filter(t => t.title && Number.isFinite(Date.parse(t.due_at)) && Date.parse(t.due_at) > Date.now() && Date.parse(t.due_at) <= Date.now() + 30 * 86400000);
       if (!tasks.length) throw new Error('No valid future tasks returned');
       return { mode: 'gemini', reply: TXT[L].draft, draft: { title: String(obj.title || (L === 'sw' ? 'Mpango mpya' : 'New plan')).slice(0, 100), created_by: 'ai', tasks }, problem: null, doc: null };
-    } catch (e) { return { ...base, reply: sysErr }; }
+    } catch (e) { return { ...base, reply: requestError(e) }; }
   }
 
   // 3. no AI key: simple built-in answers
@@ -274,7 +285,7 @@ async function ask(prompt, lang, off, role, rec = [], cfg = {}, history = [], do
     const parts = [...docs.map(d => ({ inlineData: { mimeType: d.mime, data: d.data } })), { text: prompt }];
     const text = await gemini(cfg, { system: system(L, r, rec, 'chat', location, memory, ctx), parts, history, max: 800 });
     return { mode: 'gemini', reply: text, draft: null, problem: null, doc: null };
-  } catch { return { ...base, reply: sysErr }; }
+  } catch (e) { return { ...base, reply: requestError(e) }; }
 }
 
 // ---- memory: the AI picks lasting facts and files them into topic groups ----
